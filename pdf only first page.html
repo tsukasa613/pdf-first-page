@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZIP PDF 第 1 頁批次擷取工具</title>
+  <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+      background: #f5f7fb;
+      color: #1f2937;
+      margin: 0;
+      padding: 40px 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .container {
+      width: 100%;
+      max-width: 680px;
+      background: #ffffff;
+      border-radius: 14px;
+      padding: 32px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+    }
+    .subtitle {
+      margin: 0 0 24px;
+      color: #6b7280;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .drop-zone {
+      border: 2px dashed #93c5fd;
+      background: #eff6ff;
+      border-radius: 12px;
+      padding: 40px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .drop-zone.dragover {
+      border-color: #2563eb;
+      background: #dbeafe;
+    }
+    .drop-zone p {
+      margin: 0;
+      font-size: 15px;
+      color: #1e40af;
+      font-weight: 500;
+    }
+    .drop-zone span {
+      display: block;
+      margin-top: 8px;
+      font-size: 13px;
+      color: #64748b;
+    }
+    input[type="file"] { display: none; }
+    .status {
+      margin-top: 20px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #374151;
+    }
+    .log {
+      margin-top: 12px;
+      max-height: 260px;
+      overflow-y: auto;
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.7;
+      display: none;
+    }
+    .log-item { color: #374151; }
+    .log-item.skip { color: #9ca3af; }
+    .log-item.err { color: #dc2626; }
+    .btn {
+      display: none;
+      margin-top: 20px;
+      width: 100%;
+      padding: 12px 18px;
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>ZIP 內 PDF 第 1 頁擷取工具</h1>
+    <p class="subtitle">
+      拖入或選擇一個 <code>.zip</code> 壓縮檔，自動將裡面所有 PDF 擷取第 1 頁、<strong>保留原始檔名</strong>，重新打包成新的 ZIP 下載。<br>
+      所有處理皆在你的瀏覽器本機端完成，檔案不會上傳到任何伺服器。
+    </p>
+
+    <div class="drop-zone" id="dropZone">
+      <p>點這裡選擇 ZIP 檔，或直接拖曳到此處</p>
+      <span>支援保留資料夾結構與中文檔名</span>
+      <input type="file" id="fileInput" accept=".zip" />
+    </div>
+
+    <div class="status" id="status"></div>
+    <div class="log" id="log"></div>
+    <button class="btn" id="downloadBtn">下載處理後的 ZIP</button>
+  </div>
+
+  <script>
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const statusEl = document.getElementById("status");
+    const logEl = document.getElementById("log");
+    const downloadBtn = document.getElementById("downloadBtn");
+
+    let resultBlob = null;
+    let outputFilename = "first_pages.zip";
+
+    dropZone.addEventListener("click", () => fileInput.click());
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+
+    dropZone.addEventListener("dragleave", () => {
+      dropZone.classList.remove("dragover");
+    });
+
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      const file = e.dataTransfer.files[0];
+      if (file) processZip(file);
+    });
+
+    fileInput.addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (file) processZip(file);
+    });
+
+    downloadBtn.addEventListener("click", () => {
+      if (!resultBlob) return;
+      const url = URL.createObjectURL(resultBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = outputFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+
+    function addLog(text, cls = "") {
+      const div = document.createElement("div");
+      div.className = "log-item " + cls;
+      div.textContent = text;
+      logEl.appendChild(div);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    async function processZip(file) {
+      if (!file.name.toLowerCase().endsWith(".zip")) {
+        statusEl.textContent = "請選擇 .zip 壓縮檔。";
+        return;
+      }
+
+      logEl.innerHTML = "";
+      logEl.style.display = "block";
+      downloadBtn.style.display = "none";
+      resultBlob = null;
+      statusEl.textContent = "正在讀取壓縮檔，請稍候...";
+
+      const baseName = file.name.replace(/\.zip$/i, "");
+      outputFilename = `${baseName}_first_pages.zip`;
+
+      try {
+        const inputData = await file.arrayBuffer();
+        const zipIn = await JSZip.loadAsync(inputData);
+        const zipOut = new JSZip();
+
+        const entries = Object.values(zipIn.files);
+        let processed = 0;
+
+        for (const entry of entries) {
+          if (entry.dir) continue;
+
+          // 略過 macOS 隱藏系統檔
+          if (entry.name.startsWith("__MACOSX/") || entry.name.endsWith(".DS_Store")) {
+            continue;
+          }
+
+          if (!entry.name.toLowerCase().endsWith(".pdf")) {
+            addLog(`略過非 PDF：${entry.name}`, "skip");
+            continue;
+          }
+
+          try {
+            const pdfBytes = await entry.async("uint8array");
+            const srcPdf = await PDFLib.PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+            const pageCount = srcPdf.getPageCount();
+
+            if (pageCount === 0) {
+              addLog(`略過空白 PDF：${entry.name}`, "skip");
+              continue;
+            }
+
+            const newPdf = await PDFLib.PDFDocument.create();
+            const [firstPage] = await newPdf.copyPages(srcPdf, [0]);
+            newPdf.addPage(firstPage);
+
+            const outBytes = await newPdf.save();
+            zipOut.file(entry.name, outBytes);
+            processed++;
+            addLog(`✔ ${entry.name}（原 ${pageCount} 頁 → 第 1 頁）`);
+          } catch (err) {
+            addLog(`✘ 無法處理 ${entry.name}（可能損毀或加密）`, "err");
+          }
+        }
+
+        if (processed === 0) {
+          statusEl.textContent = "壓縮檔內沒有可處理的 PDF 檔案。";
+          return;
+        }
+
+        statusEl.textContent = `正在打包 ${processed} 個檔案...`;
+        resultBlob = await zipOut.generateAsync({ type: "blob" });
+
+        statusEl.textContent = `完成！共處理 ${processed} 個 PDF 檔案。`;
+        downloadBtn.style.display = "block";
+      } catch (err) {
+        statusEl.textContent = "讀取 ZIP 失敗，請確認檔案是否正常。";
+      }
+    }
+  </script>
+</body>
+</html>
